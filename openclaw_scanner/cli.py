@@ -22,6 +22,8 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from openclaw_scanner.scanners.network_scanner import OpenClawNetworkScanner
 from openclaw_scanner.scanners.cve_2026_25253 import CVE202625253Detector
+from openclaw_scanner.scanners.cve_detectors import OpenClawVulnerabilityScanner
+from openclaw_scanner.scanners.mass_scanner import OpenClawMassScanner
 from openclaw_scanner.scanners.config_auditor import OpenClawConfigAuditor
 from openclaw_scanner.scanners.skill_analyzer import SkillRiskAnalyzer
 
@@ -512,6 +514,169 @@ def full_scan(output: Optional[str]):
         with open(output, 'w') as f:
             json.dump(report, f, indent=2)
         console.print(f"\n[green]Full report saved to: {output}[/green]")
+
+
+@cli.command()
+@click.option('--target', '-t', required=True, help='Target host/IP')
+@click.option('--port', '-p', default=18789, help='Target port')
+@click.option('--output', '-o', type=click.Path(), help='Save results to JSON file')
+def scan_all_cves(target: str, port: int, output: Optional[str]):
+    """
+    Scan for all known CVEs affecting OpenClaw.
+    
+    Runs comprehensive checks for:
+    - CVE-2026-25253 (1-click RCE)
+    - CVE-2026-25593 (config injection)
+    - GHSA-g27f-9qjv-22pm (log poisoning)
+    
+    Example:
+        scan-all-cves -t 192.168.1.100
+    """
+    console.print(f"[bold]Running comprehensive CVE scan[/bold]")
+    console.print(f"Target: {target}:{port}")
+    console.print()
+    
+    scanner = OpenClawVulnerabilityScanner(target, port)
+    
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console
+    ) as progress:
+        progress.add_task("Running all CVE detectors...", total=None)
+        results = asyncio.run(scanner.scan_all())
+    
+    # Display results
+    table = Table(title="CVE Scan Results")
+    table.add_column("CVE ID", style="cyan")
+    table.add_column("Status", style="bold")
+    table.add_column("Confidence")
+    table.add_column("Details")
+    
+    vulnerable_count = 0
+    
+    for result in results:
+        if result.vulnerable:
+            status = "[red]VULNERABLE[/red]"
+            vulnerable_count += 1
+        else:
+            status = "[green]Not Detected[/green]"
+        
+        details = result.details.get("checks", [{}])[0].get("details", "")[:40]
+        
+        table.add_row(
+            result.cve_id,
+            status,
+            result.confidence,
+            details
+        )
+    
+    console.print(table)
+    
+    # Summary
+    if vulnerable_count > 0:
+        console.print(f"\n[bold red]⚠️  Found {vulnerable_count} vulnerable CVE(s)[/bold red]")
+        console.print("[yellow]Recommend immediate remediation[/yellow]")
+    else:
+        console.print("\n[bold green]✓ No known CVEs detected[/bold green]")
+    
+    # Save output
+    if output:
+        with open(output, 'w') as f:
+            json.dump([{
+                "cve_id": r.cve_id,
+                "vulnerable": r.vulnerable,
+                "confidence": r.confidence,
+                "details": r.details,
+                "tested_at": r.tested_at
+            } for r in results], f, indent=2)
+        console.print(f"\n[green]Results saved to: {output}[/green]")
+
+
+@cli.command()
+@click.argument('cidrs', nargs=-1, required=True)
+@click.option('--port', '-p', multiple=True, type=int, default=[18789, 8080, 3000, 9000])
+@click.option('--rate-limit', '-r', default=50, help='Max requests per second')
+@click.option('--output', '-o', type=click.Path(), help='Output directory for reports')
+def mass_scan(cidrs: tuple, port: tuple, rate_limit: int, output: Optional[str]):
+    """
+    Mass scan CIDR ranges for exposed OpenClaw instances.
+    
+    WARNING: Only scan networks you own or have explicit permission to test!
+    
+    Examples:
+        mass-scan 192.168.1.0/24
+        mass-scan 10.0.0.0/16 172.16.0.0/12 -r 30
+        mass-scan 192.168.1.0/24 -o ./reports
+    """
+    cidrs_list = list(cidrs)
+    ports_list = list(port) if port else [18789, 8080, 3000, 9000]
+    
+    console.print(f"[bold red]⚠️  MASS SCAN MODE[/bold red]")
+    console.print(f"Targets: {', '.join(cidrs_list)}")
+    console.print(f"Ports: {ports_list}")
+    console.print(f"Rate limit: {rate_limit} req/s")
+    console.print()
+    
+    confirm = click.confirm("Do you have authorization to scan these networks?")
+    if not confirm:
+        console.print("[yellow]Scan cancelled. Only scan authorized networks.[/yellow]")
+        return
+    
+    scanner = OpenClawMassScanner(
+        ports=ports_list,
+        max_concurrent=100,
+        rate_limit_per_second=rate_limit
+    )
+    
+    try:
+        result = asyncio.run(scanner.scan_cidr_list(cidrs_list))
+        
+        # Display summary
+        console.print("\n" + "="*60)
+        console.print("[bold]MASS SCAN COMPLETE[/bold]")
+        console.print("="*60)
+        console.print(f"Targets scanned: {result.targets_scanned:,}")
+        console.print(f"OpenClaw found: {result.openclaw_found}")
+        console.print(f"Duration: {result.scan_duration_seconds:.1f}s")
+        console.print()
+        
+        # Risk table
+        risk_table = Table(title="Risk Distribution")
+        risk_table.add_column("Level", style="bold")
+        risk_table.add_column("Count")
+        
+        for level, count in result.by_risk_level.items():
+            if count > 0:
+                color = "red" if level == "critical" else "yellow" if level == "high" else "white"
+                risk_table.add_row(f"[{color}]{level.upper()}[/{color}]", str(count))
+        
+        console.print(risk_table)
+        
+        # Vulnerable instances
+        if result.vulnerable_instances:
+            console.print(f"\n[bold red]⚠️  {len(result.vulnerable_instances)} Vulnerable Instances:[/bold red]")
+            for inst in result.vulnerable_instances[:10]:  # Show top 10
+                console.print(f"  • {inst.ip}:{inst.port} - {inst.risk_level.upper()} (v{inst.version or '?'})")
+            
+            if len(result.vulnerable_instances) > 10:
+                console.print(f"  ... and {len(result.vulnerable_instances) - 10} more")
+        
+        # Generate reports
+        output_dir = output or "."
+        from datetime import datetime
+        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        
+        scanner.generate_report(result, "json", f"{output_dir}/mass_scan_{timestamp}.json")
+        scanner.generate_report(result, "html", f"{output_dir}/mass_scan_{timestamp}.html")
+        
+        console.print(f"\n[green]Reports saved:[/green]")
+        console.print(f"  - {output_dir}/mass_scan_{timestamp}.json")
+        console.print(f"  - {output_dir}/mass_scan_{timestamp}.html")
+        
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Scan interrupted by user[/yellow]")
+        scanner.stop()
 
 
 def _score_to_level(score: int) -> str:
