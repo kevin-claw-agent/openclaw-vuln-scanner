@@ -1,0 +1,22 @@
+version: '3.8'
+
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "8083:8083"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - DATABASE_URL=sqlite:///data/polymarket.db
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8084:8084"
+    environment:
+      - VITE_API_URL=http://localhost:8083
+    depends_on:
+      - backend
+    restart: unless-stopped
