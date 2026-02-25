@@ -1,4 +1,3 @@
-import React from 'react'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ScatterChart, Scatter } from 'recharts'
 
 // 模拟 Brier Score 数据
@@ -112,10 +111,10 @@ function Analysis() {
         
         <div style={{ marginTop: '16px', padding: '16px', background: '#f8f9fa', borderRadius: '8px' }}>
           <strong>Correlation Coefficient: 0.85</strong>
-          <p style={{ marginTop: '8px', color: '#666' }}
+          <p style={{ marginTop: '8px', color: '#666' }}>
             Strong positive correlation indicates that Polymarket prices and FiveThirtyEight 
             forecasts generally move in the same direction. The correlation is statistically 
-            significant (p < 0.001).
+            significant (p {'<'} 0.001).
           </p>
         </div>
       </div>
